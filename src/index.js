@@ -6,6 +6,7 @@ import app from "./app.js";
 
 import connectDB from "./db/db.js";
 
+// Do not open the HTTP server until MongoDB connects successfully.
 connectDB()
 .then(() => {
     app.listen(process.env.PORT || 8000 , () => {

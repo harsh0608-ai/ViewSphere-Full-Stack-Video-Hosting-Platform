@@ -1,15 +1,19 @@
 import {asyncHandler} from "../utils/asyncHandler.js";
 import {ApiError} from "../utils/ApiError.js";
-import {User} from "../models/User.js";
-import { uploadOnCloudinary } from "../utils/cloudinary.js";
+import {User} from "../models/user.js";
+import { uploadOnCloudinary, deleteFromCloudinary } from "../utils/cloudinary.js";
 import {ApiResponse} from "../utils/ApiResponse.js";
+import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 
 
 const generateAccessAndRefreshTokens =async (userId) => {
     try{
+        // Find the user so the access and refresh token methods can use its data.
         const user = await User.findById(userId);
         const accessToken = user.generateAccessToken();
         const refreshToken = user.generateRefreshToken();
+        // Store refresh token in MongoDB so logout and refresh can revoke it.
         user.refreshToken = refreshToken;
         await user.save();
         return { accessToken, refreshToken };
@@ -21,9 +25,9 @@ const generateAccessAndRefreshTokens =async (userId) => {
 
 const registerUser = asyncHandler(async (req, res) => {
 
-    // get user details from frontend
+    // Read account details submitted by the frontend.
     const { username, email, password, fullName } = req.body;
-    console.log("Registering user:", { username, email, password });
+    // Never log passwords or other credential fields.
 
     //Validate required fields
     if (!username || !email || !password || !fullName) {
@@ -84,13 +88,13 @@ const registerUser = asyncHandler(async (req, res) => {
 });
 
 const loginUser = asyncHandler(async (req, res) => {
-    // req body -> data
+    // Read login credentials from the request body.
     const { email, username, password } = req.body;
-    // username , email
+    // Login must provide at least username or email.
     if (!email && !username) {
         throw new ApiError(400, "Email or username is required");
     }
-    //find the user
+    // Search by either username or email.
     const user= await User.findOne({
         $or: [{ email }, { username }]
     });
@@ -98,20 +102,21 @@ const loginUser = asyncHandler(async (req, res) => {
     if(!user){
         throw new ApiError(404, "User not found");
     }
-    //pass check
+    // Compare the submitted password with the bcrypt hash.
     const isPasswordCorrect= await user.isPasswordCorrect(password);
     if(!isPasswordCorrect){
         throw new ApiError(401, "Invalid password");
     }
-    //access and refresh token
+    // Generate access and refresh tokens after successful login.
     const { accessToken, refreshToken } = await generateAccessAndRefreshTokens(user._id);
 
-    //send cookies
+    // Send credentials in httpOnly cookies and also in the response for API clients.
 
     const loggedInUser = await User.findById(user._id).select("-password -refreshToken");
     const options={
         httpOnly:true,
         secure:true,
+        sameSite:"none"
     }
     return res
     .status(200)
@@ -121,11 +126,12 @@ const loginUser = asyncHandler(async (req, res) => {
 });
 
 const logoutUser = asyncHandler(async (req, res) => {
+    // Remove the refresh token from MongoDB to revoke future refresh attempts.
     await User.findByIdAndUpdate(
         req.user._id,
         {
-            $set: {
-                refreshToken: undefined // this removes the field from document
+            $unset: {
+                refreshToken:1 // this removes the field from document
             }
         },
         {
@@ -135,7 +141,8 @@ const logoutUser = asyncHandler(async (req, res) => {
 
     const options = {
         httpOnly: true,
-        secure: true
+        secure: true,
+        sameSite:"none"
     }
 
     return res
@@ -146,6 +153,7 @@ const logoutUser = asyncHandler(async (req, res) => {
 });
 
 const refreshAccessToken = asyncHandler(async (req, res) => {
+    // Read the refresh token from a cookie or from the request body.
     const incomingRefreshToken = req.cookies.refreshToken || req.body.refreshToken
 
     if (!incomingRefreshToken) {
@@ -153,6 +161,7 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
     }
 
     try {
+        // Verify the signed refresh token and obtain the user id.
         const decodedToken = jwt.verify(
             incomingRefreshToken,
             process.env.REFRESH_TOKEN_SECRET
@@ -171,10 +180,11 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
     
         const options = {
             httpOnly: true,
-            secure: true
+            secure: true,
+            sameSite:"none"
         }
     
-        const {accessToken, newRefreshToken} = await generateAccessAndRefereshTokens(user._id)
+        const {accessToken, refreshToken: newRefreshToken} = await generateAccessAndRefreshTokens(user._id)
     
         return res
         .status(200)
@@ -194,6 +204,7 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
 });
 
 const changeCurrentPassword = asyncHandler(async(req, res) => {
+    // Read both passwords and verify the old password before changing it.
     const {oldPassword, newPassword} = req.body
     const user = await User.findById(req.user?._id)
     const isPasswordCorrect = await user.isPasswordCorrect(oldPassword)
@@ -203,6 +214,8 @@ const changeCurrentPassword = asyncHandler(async(req, res) => {
     }
 
     user.password = newPassword
+    // Password changes should invalidate the existing refresh token.
+    user.refreshToken = undefined
     await user.save()
 
     return res
@@ -211,6 +224,7 @@ const changeCurrentPassword = asyncHandler(async(req, res) => {
 });
 
 const getCurrentUser = asyncHandler(async(req, res) => {
+    // req.user was already loaded safely by verifyJWT.
     return res
     .status(200)
     .json(new ApiResponse(
@@ -221,6 +235,7 @@ const getCurrentUser = asyncHandler(async(req, res) => {
 });
 
 const updateAccountDetails = asyncHandler(async(req, res) => {
+    // Update only profile fields allowed by this endpoint.
     const {fullName, email} = req.body
     if (!fullName || !email) {
         throw new ApiError(400, "All fields are required")
@@ -243,20 +258,22 @@ const updateAccountDetails = asyncHandler(async(req, res) => {
 });
 
 const updateUserAvatar = asyncHandler(async(req, res) => {
+    // Multer stores the uploaded avatar temporarily before Cloudinary upload.
     const avatarLocalPath = req.file?.path
 
     if (!avatarLocalPath) {
         throw new ApiError(400, "Avatar file is missing")
     }
 
-    //TODO: delete old image - assignment
-
     const avatar = await uploadOnCloudinary(avatarLocalPath)
 
     if (!avatar.url) {
         throw new ApiError(400, "Error while uploading on avatar")
-        
     }
+
+    // Delete the previous Cloudinary image after the replacement upload succeeds.
+    const oldUser = await User.findById(req.user?._id).select("avatar");
+    await deleteFromCloudinary(oldUser?.avatar, "image");
 
     const user = await User.findByIdAndUpdate(
         req.user?._id,
@@ -276,21 +293,22 @@ const updateUserAvatar = asyncHandler(async(req, res) => {
 })
 
 const updateUserCoverImage = asyncHandler(async(req, res) => {
+    // Multer stores the uploaded cover image temporarily before Cloudinary upload.
     const coverImageLocalPath = req.file?.path
 
     if (!coverImageLocalPath) {
         throw new ApiError(400, "Cover image file is missing")
     }
 
-    //TODO: delete old image - assignment
-
-
     const coverImage = await uploadOnCloudinary(coverImageLocalPath)
 
     if (!coverImage.url) {
         throw new ApiError(400, "Error while uploading on avatar")
-        
     }
+
+    // Delete the previous cover image after the replacement upload succeeds.
+    const oldUser = await User.findById(req.user?._id).select("coverImage");
+    await deleteFromCloudinary(oldUser?.coverImage, "image");
 
     const user = await User.findByIdAndUpdate(
         req.user?._id,
@@ -310,6 +328,7 @@ const updateUserCoverImage = asyncHandler(async(req, res) => {
 })
 
 const getUserChannelProfile = asyncHandler(async(req, res) => {
+    // MongoDB aggregation joins subscription relationships and calculates channel counts.
     const {username} = req.params
 
     if (!username?.trim()) {
@@ -319,11 +338,13 @@ const getUserChannelProfile = asyncHandler(async(req, res) => {
     const channel = await User.aggregate([
         {
             $match: {
+                // Match the requested public channel by username.
                 username: username?.toLowerCase()
             }
         },
         {
             $lookup: {
+                // Get every subscription where this user is the channel.
                 from: "subscriptions",
                 localField: "_id",
                 foreignField: "channel",
@@ -332,6 +353,7 @@ const getUserChannelProfile = asyncHandler(async(req, res) => {
         },
         {
             $lookup: {
+                // Get every channel this user subscribes to.
                 from: "subscriptions",
                 localField: "_id",
                 foreignField: "subscriber",
@@ -340,6 +362,7 @@ const getUserChannelProfile = asyncHandler(async(req, res) => {
         },
         {
             $addFields: {
+                // Calculate counts and whether the logged-in viewer is subscribed.
                 subscribersCount: {
                     $size: "$subscribers"
                 },
@@ -382,6 +405,7 @@ const getUserChannelProfile = asyncHandler(async(req, res) => {
 });
 
 const getWatchHistory = asyncHandler(async(req, res) => {
+    // Aggregate the authenticated user's video ids and replace them with video details.
     const user = await User.aggregate([
         {
             $match: {
@@ -435,6 +459,14 @@ const getWatchHistory = asyncHandler(async(req, res) => {
     )
 });
 
+const clearWatchHistory = asyncHandler(async (req, res) => {
+    // Replace the watch-history array with an empty array.
+    await User.findByIdAndUpdate(req.user._id, {$set: {watchHistory: []}});
+    return res
+        .status(200)
+        .json(new ApiResponse(200, {}, "Watch history cleared successfully"));
+});
+
 export { 
     registerUser,
     loginUser,
@@ -446,5 +478,6 @@ export {
     updateUserAvatar,
     updateUserCoverImage,
     getUserChannelProfile,
-    getWatchHistory
+    getWatchHistory,
+    clearWatchHistory
 };

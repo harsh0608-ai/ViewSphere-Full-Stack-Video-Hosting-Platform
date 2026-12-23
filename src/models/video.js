@@ -2,6 +2,7 @@ import mongoose , {Schema} from 'mongoose';
 import mongooseAggregatePaginate from 'mongoose-aggregate-paginate-v2';
 
 const videoSchema =new Schema({
+    // Cloudinary stores media bytes; MongoDB stores URLs and searchable metadata.
     videoFile:{
         type:String,
         required:true,    //cloudinary url
@@ -16,6 +17,7 @@ const videoSchema =new Schema({
     },
     description:{
         type:String,
+        required:true,
     },
     duration:{
         type:Number,  //From cloudinary
@@ -27,7 +29,7 @@ const videoSchema =new Schema({
     },
     isPublished:{
         type:Boolean,
-        default:false,
+        default:true,
     },
     owner:{
         type:Schema.Types.ObjectId,
@@ -36,6 +38,11 @@ const videoSchema =new Schema({
     }
 },{timestamps:true}
 );
+
+videoSchema.index({owner: 1, createdAt: -1});
+// Text indexes support title and description search.
+videoSchema.index({title: "text", description: "text"});
+videoSchema.index({isPublished: 1, createdAt: -1});
 
 videoSchema.plugin(mongooseAggregatePaginate);
 

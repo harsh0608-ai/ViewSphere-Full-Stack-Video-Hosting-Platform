@@ -9,10 +9,12 @@ cloudinary.config({
 
 const uploadOnCloudinary = async (localFilePath) => {
     try {
+        // No path means there was no upload to process.
         if (!localFilePath) return null;
         // upload the file on cloudinary
 
         const response = await cloudinary.uploader.upload(localFilePath, {
+            // Let Cloudinary detect whether this is an image or video.
             resource_type: "auto"
         });
 
@@ -31,4 +33,18 @@ const uploadOnCloudinary = async (localFilePath) => {
     }
 }
 
-export {uploadOnCloudinary};
+const deleteFromCloudinary = async (assetUrl, resourceType = "image") => {
+    if (!assetUrl) return null;
+
+    try {
+        const parts = assetUrl.split("/");
+        const fileName = parts[parts.length - 1];
+        const publicId = fileName.substring(0, fileName.lastIndexOf(".")) || fileName;
+        return await cloudinary.uploader.destroy(publicId, {resource_type: resourceType});
+    } catch (error) {
+        console.error("Error deleting Cloudinary asset:", error);
+        return null;
+    }
+}
+
+export {uploadOnCloudinary, deleteFromCloudinary};

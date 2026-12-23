@@ -1,5 +1,6 @@
 const asyncHandler = (requestHandler) => {
     return (req, res, next) => {
+        // Convert rejected async promises into Express next(error) calls.
         Promise.resolve(requestHandler(req, res, next)).catch((err) => next(err))
     }
 }

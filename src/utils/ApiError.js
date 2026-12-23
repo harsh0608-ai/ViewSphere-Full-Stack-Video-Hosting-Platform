@@ -1,4 +1,5 @@
 class ApiError extends Error {
+    // Store HTTP status and a safe application error message.
     constructor(
         statusCode,
         message="Something went wrong",
